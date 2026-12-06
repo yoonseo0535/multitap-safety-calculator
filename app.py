@@ -3,8 +3,8 @@ import json
 import os
 from google import genai
 from google.genai import types
-import streamlit as st
 import pandas as pd
+import streamlit as st
 
 st.set_page_config(
     page_title="멀티탭 안전 계산기",
@@ -31,13 +31,11 @@ APPLIANCES = {
     "공기청정기": {"watt": 50, "monthly_kwh": 15},
 }
 
-# Gemini API 연결
 try:
   API_KEY = st.secrets["GEMINI_API_KEY"]
 except Exception:
   API_KEY = os.getenv("GEMINI_API_KEY")
 
-# 세션 상태 초기화
 if "devices" not in st.session_state:
   st.session_state.devices = []
 
@@ -50,23 +48,22 @@ if "ai_result" not in st.session_state:
 if "preview_id" not in st.session_state:
   st.session_state.preview_id = None
 
-# 콘센트 번호는 기기 ID와 별도로 저장해 삭제 후에도 다른 플러그가 이동하지 않습니다.
 if "switches" not in st.session_state:
   st.session_state.switches = {n: False for n in range(1, 9)}
 
 for n, device in enumerate(st.session_state.devices, start=1):
-    if "socket" not in device:
-        device["socket"] = n
-        st.session_state.switches[n] = False
+  if "socket" not in device:
+    device["socket"] = n
+    st.session_state.switches[n] = False
 
-    st.session_state.switches.setdefault(device["socket"], False)
-    device.setdefault("minutes_per_day", 0)
-    device.setdefault("always_on", True)
+  st.session_state.switches.setdefault(device["socket"], False)
+  device.setdefault("minutes_per_day", 0)
+  device.setdefault("always_on", True)
 
-    if "monthly_kwh" not in device:
-        device["monthly_kwh"] = APPLIANCES.get(
-            device["name"], {}
-        ).get("monthly_kwh", 0.0)
+  if "monthly_kwh" not in device:
+    device["monthly_kwh"] = (
+        APPLIANCES.get(device["name"], {}).get("monthly_kwh", 0.0)
+    )
 
 
 def add_device(name, watt, monthly_kwh=0.0):
@@ -92,14 +89,18 @@ def add_device(name, watt, monthly_kwh=0.0):
 
 
 def remove_device(device):
+  if device is None:
+    return
   socket = device["socket"]
   st.session_state.switches[socket] = False
   st.session_state[f"rocker_{socket}"] = False
-  st.session_state.devices.remove(device)
+  if st.session_state.get("preview_id") == device["id"]:
+    st.session_state.preview_id = None
+  if device in st.session_state.devices:
+    st.session_state.devices.remove(device)
 
 
 def power_plan(devices, switches, target, limit):
-  """대상을 켠 합계와, 한 대를 꺼서 정격 이내로 만들 수 있는 후보를 구합니다."""
   active = [d for d in devices if switches.get(d["socket"], False)]
   projected = sum(d["watt"] for d in active) + target["watt"]
   candidates = [d for d in active if projected - d["watt"] <= limit]
@@ -159,6 +160,24 @@ STRIP_STYLE = """
 .st-key-strip_view [data-testid="stCheckbox"] label:has(input:checked)::after {content:"Ⅰ ON";background:#d41e30;}
 .st-key-strip_view [data-testid="stCheckbox"] label > * {opacity:0;}
 .st-key-strip_view [data-testid="stCheckbox"] label:has(input:focus-visible) {outline:3px solid #1979ac;outline-offset:2px;}
+.st-key-strip_view [data-testid="stColumn"] [data-testid="stVerticalBlock"] {position:relative;}
+.st-key-strip_view [class*="st-key-unplug_"] {
+ position:absolute;right:1px;top:35px;width:24px!important;z-index:2;}
+.st-key-strip_view [class*="st-key-unplug_"] button {
+ position:relative;box-sizing:border-box;width:24px;min-width:24px;max-width:24px;
+ height:24px;min-height:24px;max-height:24px;padding:0;border-radius:50%;
+ border:1px solid #727879;background:#fff;color:#343939;}
+.st-key-strip_view [class*="st-key-unplug_"] button p {
+ position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);}
+.st-key-strip_view [class*="st-key-unplug_"] button::before,
+.st-key-strip_view [class*="st-key-unplug_"] button::after {
+ content:"";position:absolute;left:50%;top:50%;width:11px;height:1.6px;
+ border-radius:1px;background:currentColor;pointer-events:none;
+ transform:translate(-50%,-50%) rotate(45deg);}
+.st-key-strip_view [class*="st-key-unplug_"] button::after {
+ transform:translate(-50%,-50%) rotate(-45deg);}
+.st-key-strip_view [class*="st-key-unplug_"]:has(button:disabled) {visibility:hidden;pointer-events:none;}
+.st-key-strip_view [class*="st-key-unplug_"] button:hover {color:#b51f32;border-color:#b51f32;}
 .outlet {text-align:center;color:#171717;font-family:system-ui,sans-serif;}
 .face {width:90%;max-width:78px;aspect-ratio:1;border:2.5px solid #161616;box-sizing:border-box;
  border-radius:50%;position:relative;background:white;margin:0 auto 3px;}
@@ -176,6 +195,34 @@ STRIP_STYLE = """
 """
 
 
+def horizontal_bars(data, label, value):
+  st.vega_lite_chart(
+      data,
+      {
+          "mark": {"type": "bar", "cornerRadiusEnd": 4},
+          "encoding": {
+              "y": {
+                  "field": label,
+                  "type": "nominal",
+                  "sort": list(data[label]),
+                  "axis": {"title": None, "labelAngle": 0},
+              },
+              "x": {
+                  "field": value,
+                  "type": "quantitative",
+                  "axis": {"title": value, "labelAngle": 0},
+              },
+              "tooltip": [
+                  {"field": label, "type": "nominal"},
+                  {"field": value, "type": "quantitative"},
+              ],
+          },
+          "height": {"step": 34},
+      },
+      use_container_width=True,
+  )
+
+
 def draw_strip(count, rated_power):
   cols = {6: 3, 8: 4}.get(count, count)
   by_socket = {d["socket"]: d for d in st.session_state.devices}
@@ -183,14 +230,14 @@ def draw_strip(count, rated_power):
 
   st.markdown(
       f"""
-        <style>
-        .st-key-{key} {{
-            min-width:{38 + cols * 75}px;
-            width:100%;
-            max-width:{45 + cols * 110}px;
-        }}
-        </style>
-        """,
+      <style>
+      .st-key-{key} {{
+          min-width:{38 + cols * 75}px;
+          width:100%;
+          max-width:{45 + cols * 110}px;
+      }}
+      </style>
+      """,
       unsafe_allow_html=True,
   )
 
@@ -218,13 +265,21 @@ def draw_strip(count, rated_power):
 
           column.markdown(
               f"""
-                            <div class="outlet">
-                                <div class="face {face}"></div>
-                                <small>{n}번 구</small>
-                                <strong>{name}{watts}</strong>
-                            </div>
-                            """,
+              <div class="outlet">
+                  <div class="face {face}"></div>
+                  <small>{n}번 구</small>
+                  <strong>{name}{watts}</strong>
+              </div>
+              """,
               unsafe_allow_html=True,
+          )
+
+          column.button(
+              f"{n}번 구 기기 삭제",
+              key=f"unplug_socket_{n}",
+              disabled=device is None,
+              on_click=remove_device,
+              args=(device,),
           )
 
 
@@ -303,11 +358,6 @@ def show_live_strip(count, rated_power):
   st.write(f"정격 허용량 사용률: {usage * 100:.1f}%")
 
 
-def calculate_energy_kwh(watt, minutes_per_day, days):
-  """입력한 소비전력으로 매일 지정한 시간만큼 사용할 때의 기간 전력량(kWh)을 계산합니다."""
-  return (watt / 1000.0) * (minutes_per_day / 60.0) * days
-
-
 def analyze_product(photo):
   if not API_KEY:
     st.error(
@@ -363,7 +413,6 @@ def analyze_product(photo):
     return None
 
 
-# 제목
 st.title("🔌 멀티탭 안전 계산기")
 st.write(
     "AI 카메라로 가전제품을 인식하거나 직접 선택해 멀티탭에 연결된 제품의"
@@ -374,234 +423,218 @@ st.divider()
 st.markdown(STRIP_STYLE, unsafe_allow_html=True)
 info_col, diagram_col = st.columns([1, 1.7], gap="large")
 with info_col:
-    # 1. 멀티탭 정격 입력
-    st.subheader("1. 멀티탭 정보")
-    rated_power = st.number_input(
-        "멀티탭 정격 허용 소비전력 (W)",
-        min_value=100,
-        max_value=10000,
-        value=2800,
-        step=50,
-    )
-    st.caption(
-        "※ 2800W는 초기 예시값입니다. 실제 멀티탭의 정격에 맞게 수정하세요."
-    )
+  st.subheader("1. 멀티탭 정보")
+  rated_power = st.number_input(
+      "멀티탭 정격 허용 소비전력 (W)",
+      min_value=100,
+      max_value=10000,
+      value=2800,
+      step=50,
+  )
+  st.caption(
+      "※ 2800W는 초기 예시값입니다. 실제 멀티탭의 정격에 맞게 수정하세요."
+  )
 
+  highest_socket = max(
+      (d["socket"] for d in st.session_state.devices), default=0
+  )
 
-    # 멀티탭 구 수 및 시각화
-    highest_socket = max(
-        (d["socket"] for d in st.session_state.devices), default=0
-    )
+  if "selected_size" not in st.session_state:
+    st.session_state.selected_size = max(4, highest_socket)
+  if "strip_size_choice" not in st.session_state:
+    st.session_state.strip_size_choice = st.session_state.selected_size
 
-    if "selected_size" not in st.session_state:
-      st.session_state.selected_size = max(4, highest_socket)
-    if "strip_size_choice" not in st.session_state:
+  def resize_strip():
+    requested = st.session_state.strip_size_choice
+    if requested < highest_socket:
       st.session_state.strip_size_choice = st.session_state.selected_size
+      st.session_state.size_notice = (
+          f"{highest_socket}번 구에 기기가 연결되어 있습니다. 작은 멀티탭으로"
+          " 바꾸려면 해당 범위 밖의 기기를 먼저 삭제하세요."
+      )
+    else:
+      st.session_state.selected_size = requested
 
+  sizes = list(range(4, 9))
+  if st.session_state.selected_size > 8:
+    sizes.append(st.session_state.selected_size)
 
-    def resize_strip():
-      requested = st.session_state.strip_size_choice
-      if requested < highest_socket:
-        st.session_state.strip_size_choice = st.session_state.selected_size
-        st.session_state.size_notice = (
-            f"{highest_socket}번 구에 기기가 연결되어 있습니다. 작은 멀티탭으로"
-            " 바꾸려면 해당 범위 밖의 기기를 먼저 삭제하세요."
-        )
-      else:
-        st.session_state.selected_size = requested
+  socket_count = st.radio(
+      "멀티탭 구 수",
+      sizes,
+      key="strip_size_choice",
+      format_func=lambda n: f"{n}구",
+      horizontal=True,
+      on_change=resize_strip,
+  )
 
+  if "size_notice" in st.session_state:
+    st.warning(st.session_state.pop("size_notice"))
 
-    sizes = list(range(4, 9))
-    if st.session_state.selected_size > 8:
-      sizes.append(st.session_state.selected_size)
-
-    socket_count = st.radio(
-        "멀티탭 구 수",
-        sizes,
-        key="strip_size_choice",
-        format_func=lambda n: f"{n}구",
-        horizontal=True,
-        on_change=resize_strip,
-    )
-
-    if "size_notice" in st.session_state:
-      st.warning(st.session_state.pop("size_notice"))
-
-    st.caption(
-        "빨간 스위치를 눌러 켜거나 끄세요. 작은 멀티탭으로 바꾸려면 해당 범위 밖의"
-        " 기기를 먼저 삭제하세요."
-    )
+  st.caption(
+      "빨간 스위치를 눌러 켜거나 끄세요. 작은 멀티탭으로 바꾸려면 해당 범위 밖의"
+      " 기기를 먼저 삭제하세요."
+  )
 
 with diagram_col:
-    # 아래쪽 소비전력 입력을 편집한 경우, 그림을 그리기 전에 새 값을 반영합니다.
-    for device in st.session_state.devices:
-      device["watt"] = int(
-          st.session_state.get(f"device_{device['id']}", device["watt"])
-      )
+  for device in st.session_state.devices:
+    device["watt"] = int(
+        st.session_state.get(f"device_{device['id']}", device["watt"])
+    )
 
-    show_live_strip(socket_count, rated_power)
+  show_live_strip(socket_count, rated_power)
 
-    full = len(st.session_state.devices) >= socket_count
-    if full:
-      st.info(
-          "사용 가능한 구가 없습니다. 기기를 삭제하거나 더 큰 멀티탭을"
-          " 선택하세요."
-      )
+  full = len(st.session_state.devices) >= socket_count
+  if full:
+    st.info(
+        "사용 가능한 구가 없습니다. 기기를 삭제하거나 더 큰 멀티탭을"
+        " 선택하세요."
+    )
 
 st.divider()
 camera_col, manual_col = st.columns(2, gap="large")
 with camera_col:
-    # 2. AI 카메라 기능
-    st.subheader("2. AI 가전제품 인식")
-    st.write(
-        "카메라로 가전제품이나 정격 라벨을 촬영하면 AI가 제품 종류와 정격"
-        " 소비전력을 분석합니다."
-    )
+  st.subheader("2. AI 가전제품 인식")
+  st.write(
+      "카메라로 가전제품이나 정격 라벨을 촬영하면 AI가 제품 종류와 정격"
+      " 소비전력을 분석합니다."
+  )
 
-    photo = st.camera_input("가전제품을 촬영하세요")
+  photo = st.camera_input("가전제품을 촬영하세요")
 
-    if photo is not None:
-      st.image(photo, caption="촬영한 가전제품")
-      if st.button("AI 제품 분석", use_container_width=True):
-        with st.spinner("AI가 제품을 분석하고 있습니다..."):
-          result = analyze_product(photo)
-          if result is not None:
-            product_name = result.get("product_name")
-            watt = result.get("watt")
+  if photo is not None:
+    st.image(photo, caption="촬영한 가전제품")
+    if st.button("AI 제품 분석", use_container_width=True):
+      with st.spinner("AI가 제품을 분석하고 있습니다..."):
+        result = analyze_product(photo)
+        if result is not None:
+          product_name = result.get("product_name")
+          watt = result.get("watt")
 
-            if product_name not in APPLIANCES and product_name != "기타":
-              product_name = "기타"
+          if product_name not in APPLIANCES and product_name != "기타":
+            product_name = "기타"
 
-            if watt is None and product_name in APPLIANCES:
-              watt = APPLIANCES[product_name]["watt"]
-              source = "제품별 기본 소비전력 (참고값)"
-            elif watt is not None:
-              watt = int(watt)
-              source = "제품 정격 표시 인식"
-            else:
-              source = "소비전력 확인 필요"
+          if watt is None and product_name in APPLIANCES:
+            watt = APPLIANCES[product_name]["watt"]
+            source = "제품별 기본 소비전력 (참고값)"
+          elif watt is not None:
+            watt = int(watt)
+            source = "제품 정격 표시 인식"
+          else:
+            source = "소비전력 확인 필요"
 
-            st.session_state.ai_result = {
-                "name": product_name,
-                "watt": watt,
-                "source": source,
-            }
+          st.session_state.ai_result = {
+              "name": product_name,
+              "watt": watt,
+              "source": source,
+          }
 
-    # AI 분석 결과
-    if st.session_state.ai_result is not None:
-      result = st.session_state.ai_result
-      st.divider()
-      st.subheader("AI 분석 결과")
-      st.success("제품 분석이 완료되었습니다.")
-      st.write(f"제품 종류: {result['name']}")
+  if st.session_state.ai_result is not None:
+    result = st.session_state.ai_result
+    st.divider()
+    st.subheader("AI 분석 결과")
+    st.success("제품 분석이 완료되었습니다.")
+    st.write(f"제품 종류: {result['name']}")
 
-      if result["watt"] is not None:
-        st.metric("인식된 소비전력", f"{result['watt']:,} W")
-        manual_ai_watt = result["watt"]
-      else:
-        st.warning("소비전력을 직접 입력해야 합니다.")
-        st.caption(f"소비전력 정보: {result['source']}")
-        manual_ai_watt = st.number_input(
-            "소비전력 직접 입력 (W)",
-            min_value=1,
-            max_value=10000,
-            value=100,
-            step=10,
-            key="manual_ai_watt",
+    if result["watt"] is not None:
+      st.metric("인식된 소비전력", f"{result['watt']:,} W")
+      manual_ai_watt = result["watt"]
+    else:
+      st.warning("소비전력을 직접 입력해야 합니다.")
+      st.caption(f"소비전력 정보: {result['source']}")
+      manual_ai_watt = st.number_input(
+          "소비전력 직접 입력 (W)",
+          min_value=1,
+          max_value=10000,
+          value=100,
+          step=10,
+          key="manual_ai_watt",
+      )
+
+    if st.button("인식한 제품 추가", use_container_width=True, disabled=full):
+      if manual_ai_watt > 0:
+        default_kwh = (
+            APPLIANCES.get(result["name"], {}).get("monthly_kwh", 0.0)
         )
-
-      if st.button("인식한 제품 추가", use_container_width=True, disabled=full):
-        if manual_ai_watt > 0:
-          default_kwh = APPLIANCES.get(
-              result["name"], {}
-          ).get("monthly_kwh", 0.0)
-
-          add_device(result["name"], manual_ai_watt, default_kwh)
-          st.session_state.ai_result = None
-          st.rerun()
-        else:
-          st.warning("소비전력을 확인하고 입력해주세요.")
+        add_device(result["name"], manual_ai_watt, default_kwh)
+        st.session_state.ai_result = None
+        st.rerun()
+      else:
+        st.warning("소비전력을 확인하고 입력해주세요.")
 
 with manual_col:
-    # 3. 직접 가전제품 추가
-    st.subheader("3. 가전제품 직접 추가")
-    selected_device = st.selectbox(
-        "가전제품 선택",
-        list(APPLIANCES.keys()),
-    )
-    default_watt = APPLIANCES[selected_device]["watt"]
-    default_monthly_kwh = APPLIANCES[selected_device]["monthly_kwh"]
+  st.subheader("3. 가전제품 직접 추가")
+  selected_device = st.selectbox(
+      "가전제품 선택",
+      list(APPLIANCES.keys()),
+  )
+  default_watt = APPLIANCES[selected_device]["watt"]
+  default_monthly_kwh = APPLIANCES[selected_device]["monthly_kwh"]
 
-    watt = st.number_input(
-        "소비전력 (W)",
-        min_value=1,
-        max_value=10000,
-        value=default_watt,
-        step=10,
-        key=f"new_watt_{selected_device}",
-    )
+  watt = st.number_input(
+      "소비전력 (W)",
+      min_value=1,
+      max_value=10000,
+      value=default_watt,
+      step=10,
+      key=f"new_watt_{selected_device}",
+  )
 
-    monthly_kwh = st.number_input(
-        "월간 소비전력량 (kWh)",
-        min_value=0.0,
-        value=float(default_monthly_kwh),
-        step=0.1,
-        key=f"new_monthly_{selected_device}",
-    )
+  monthly_kwh = st.number_input(
+      "월간 소비전력량 (kWh)",
+      min_value=0.0,
+      value=float(default_monthly_kwh),
+      step=0.1,
+      key=f"new_monthly_{selected_device}",
+  )
 
-    if st.button("제품 직접 추가", use_container_width=True, disabled=full):
-        add_device(selected_device, watt, monthly_kwh)
-        st.rerun()
+  if st.button("제품 직접 추가", use_container_width=True, disabled=full):
+    add_device(selected_device, watt, monthly_kwh)
+    st.rerun()
 
 st.divider()
-
-# 4. 연결된 가전제품 목록 및 사용량 입력
 st.subheader("4. 연결된 가전제품 관리")
 
 if not st.session_state.devices:
-    st.info("아직 연결된 제품이 없습니다.")
-
+  st.info("아직 연결된 제품이 없습니다.")
 else:
-    for device in st.session_state.devices:
-        with st.container(border=True):
-            st.write(
-                f"**{device['socket']}번 구 · {device['name']}** "
-                f"({device['watt']:,}W)"
-            )
+  for device in st.session_state.devices:
+    with st.container(border=True):
+      st.write(
+          f"**{device['socket']}번 구 · {device['name']}** "
+          f"({device['watt']:,}W)"
+      )
 
-            device["always_on"] = st.checkbox(
-             "상시 연결",
-             value=device.get("always_on", True),
-              key=f"always_on_{device['id']}"
-            )
+      device["always_on"] = st.checkbox(
+          "상시 연결",
+          value=device.get("always_on", True),
+          key=f"always_on_{device['id']}",
+      )
 
-            device["monthly_kwh"] = st.number_input(
-                "월간 소비전력량 (kWh)",
-                min_value=0.0,
-                value=float(device.get("monthly_kwh", 0.0)),
-                step=0.1,
-                key=f"monthly_{device['id']}"
-            )
+      device["monthly_kwh"] = st.number_input(
+          "월간 소비전력량 (kWh)",
+          min_value=0.0,
+          value=float(device.get("monthly_kwh", 0.0)),
+          step=0.1,
+          key=f"monthly_{device['id']}",
+      )
 
-            st.caption(
-                "평균값이 기본으로 입력되어 있으며, "
-                "실제 제품의 소비전력량을 알고 있다면 수정하세요."
-            )
+      st.caption(
+          "평균값이 기본으로 입력되어 있으며, "
+          "실제 제품의 소비전력량을 알고 있다면 수정하세요."
+      )
 
-            st.button(
-                "제품 삭제",
-                key=f"delete_{device['id']}",
-                on_click=remove_device,
-                args=(device,),
-            )
+      st.button(
+          "제품 삭제",
+          key=f"delete_{device['id']}",
+          on_click=remove_device,
+          args=(device,),
+      )
 
-
-# 5. 전력 소비량 및 예상 전기요금 분석
 st.divider()
 st.subheader("5. 전력 소비량 및 예상 전기요금 분석")
-
 st.write(
-    "연결된 가전제품의 하루 사용 시간을 기준으로 "
+    "연결된 가전제품의 월간 소비전력량을 기준으로 "
     "월간 전력 소비량과 예상 전기요금을 분석합니다."
 )
 
@@ -610,7 +643,7 @@ unit_price = st.number_input(
     min_value=0.0,
     value=200.0,
     step=10.0,
-    help="200원은 시연용 예시입니다. 계산에 사용할 단가로 바꿔 주세요."
+    help="200원은 시연용 예시입니다. 계산에 사용할 단가로 바꿔 주세요.",
 )
 
 st.caption(
@@ -619,109 +652,71 @@ st.caption(
 )
 
 if not st.session_state.devices:
-    st.info("제품을 추가하고 하루 사용 시간을 입력하면 분석 결과를 확인할 수 있습니다.")
-
+  st.info("제품을 추가하면 분석 결과를 확인할 수 있습니다.")
 else:
-    # 기기별 하루 및 한 달 소비전력량 계산
-    total_daily_kwh = 0.0
-    total_monthly_kwh = 0.0
-    rows = []
+  total_monthly_kwh = 0.0
+  rows = []
 
-    for device in st.session_state.devices:
-        monthly_kwh = device.get("monthly_kwh", 0.0)
-        daily_kwh = monthly_kwh / 30
-        usage_time = "월간 평균값 기준"
+  for device in st.session_state.devices:
+    monthly_kwh = float(device.get("monthly_kwh", 0.0))
+    total_monthly_kwh += monthly_kwh
 
-        total_daily_kwh += daily_kwh
-        total_monthly_kwh += monthly_kwh
-
-        rows.append({
-            "기기": f"{device['socket']}번 구 · {device['name']}",
-            "소비전력 (W)": f"{int(device['watt']):,}",
-            "사용 방식": usage_time,
-            "월간 소비전력량 (kWh)": round(monthly_kwh, 3),
-            "월간 예상 요금 (원)": round(monthly_kwh * unit_price)
-        })
-
-    # 월간 전체 사용량 및 예상 요금
-    monthly_cost = total_monthly_kwh * unit_price
-
-    st.divider()
-    st.markdown("### ① 월간 전력 소비량")
-
-    col1, col2 = st.columns(2)
-
-    col1.metric(
-        "월간 예상 소비전력량",
-        f"{total_monthly_kwh:,.2f} kWh"
-    )
-
-    col2.metric(
-        "월간 예상 전기요금",
-        f"{monthly_cost:,.0f} 원"
-    )
-
-    # 기기별 소비전력량 순위
-    st.markdown("#### 가전제품별 소비전력량")
-
-    sorted_rows = sorted(
-        rows,
-        key=lambda x: x["월간 소비전력량 (kWh)"],
-        reverse=True
-    )
-
-    chart_data = pd.DataFrame({
-        "기기": [r["기기"] for r in sorted_rows],
-        "월간 소비전력량 (kWh)": [
-            r["월간 소비전력량 (kWh)"] for r in sorted_rows
-        ]
+    rows.append({
+        "기기": f"{device['socket']}번 구 · {device['name']}",
+        "소비전력 (W)": f"{int(device['watt']):,}",
+        "사용 방식": "월간 평균값 기준",
+        "월간 소비전력량 (kWh)": round(monthly_kwh, 3),
+        "월간 예상 요금 (원)": round(monthly_kwh * unit_price),
     })
 
-    st.bar_chart(
-        chart_data,
-        x="기기",
-        y="월간 소비전력량 (kWh)"
-    )
+  monthly_cost = total_monthly_kwh * unit_price
 
-    st.write("**전력 소비량 TOP 3**")
+  st.divider()
+  st.markdown("### ① 월간 전력 소비량")
 
-    for i, row in enumerate(sorted_rows[:3], start=1):
-        st.write(
-            f"{i}위. {row['기기']} : "
-            f"{row['월간 소비전력량 (kWh)']:,.2f} kWh"
-        )
+  col1, col2 = st.columns(2)
+  col1.metric("월간 예상 소비전력량", f"{total_monthly_kwh:,.2f} kWh")
+  col2.metric("월간 예상 전기요금", f"{monthly_cost:,.0f} 원")
 
-    # 기기별 월간 사용량 및 요금
-    st.markdown("#### 가전제품별 월간 사용량 및 요금")
-    st.dataframe(rows, use_container_width=True)
+  st.markdown("#### 가전제품별 소비전력량")
+  sorted_rows = sorted(
+      rows, key=lambda x: x["월간 소비전력량 (kWh)"], reverse=True
+  )
+  chart_data = pd.DataFrame({
+      "기기": [r["기기"] for r in sorted_rows],
+      "월간 소비전력량 (kWh)": [
+          r["월간 소비전력량 (kWh)"] for r in sorted_rows
+      ],
+  })
+  horizontal_bars(chart_data, "기기", "월간 소비전력량 (kWh)")
 
-    st.divider()
-    st.markdown("### ② 월별 예상 전기요금 비교")
-
+  st.write("**전력 소비량 TOP 3**")
+  for i, row in enumerate(sorted_rows[:3], start=1):
     st.write(
-        "현재 입력한 사용량이 유지된다고 가정했을 때 "
-        "기간별 예상 전기요금을 비교합니다."
+        f"{i}위. {row['기기']} : "
+        f"{row['월간 소비전력량 (kWh)']:,.2f} kWh"
     )
 
-    month_data = pd.DataFrame({
-        "사용 기간": [
-            f"{i}개월" for i in range(1, 7)
-        ],
-        "예상 전기요금 (원)": [
-            monthly_cost * i for i in range(1, 7)
-        ]
-    })
+  st.markdown("#### 가전제품별 월간 사용량 및 요금")
+  st.dataframe(rows, use_container_width=True)
 
-    st.bar_chart(
-        month_data,
-        x="사용 기간",
-        y="예상 전기요금 (원)"
-    )
+  st.divider()
+  st.markdown("### ② 월별 예상 전기요금 비교")
+  st.write(
+      "현재 입력한 사용량이 유지된다고 가정했을 때 "
+      "기간별 예상 전기요금을 비교합니다."
+  )
 
-    for i, cost in enumerate(month_data["예상 전기요금 (원)"], start=1):
-        st.write(f"**{i}개월:** {cost:,.0f}원")
+  month_data = pd.DataFrame({
+      "사용 기간": [f"{i}개월" for i in range(1, 7)],
+      "예상 전기요금 (원)": [monthly_cost * i for i in range(1, 7)],
+  })
+  horizontal_bars(month_data, "사용 기간", "예상 전기요금 (원)")
 
-    st.caption(
-        "※ 한 달은 30일로 계산하며, 현재 입력한 하루 사용 시간이 "
-        "매일 동일하게 유지된다는 가정에 따른 예상값입니다."
-    )
+  for i, cost in enumerate(month_data["예상 전기요금 (원)"], start=1):
+    st.write(f"**{i}개월:** {cost:,.0f}원")
+
+  st.caption(
+      "※ 한 달은 30일로 계산하며, 현재 입력한 사용량이 "
+      "매일 동일하게 유지된다는 가정에 따른 예상값입니다."
+  )
