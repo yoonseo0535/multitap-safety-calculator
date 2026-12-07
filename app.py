@@ -31,13 +31,11 @@ APPLIANCES = {
     "공기청정기": {"watt": 50, "monthly_kwh": 15},
 }
 
-# Gemini API 연결
 try:
   API_KEY = st.secrets["GEMINI_API_KEY"]
 except Exception:
   API_KEY = os.getenv("GEMINI_API_KEY")
 
-# 세션 상태 초기화
 if "devices" not in st.session_state:
   st.session_state.devices = []
 
@@ -50,7 +48,6 @@ if "ai_result" not in st.session_state:
 if "preview_id" not in st.session_state:
   st.session_state.preview_id = None
 
-# 콘센트 번호는 기기 ID와 별도로 저장해 삭제 후에도 다른 플러그가 이동하지 않습니다.
 if "switches" not in st.session_state:
   st.session_state.switches = {n: False for n in range(1, 9)}
 
@@ -104,7 +101,6 @@ def remove_device(device):
 
 
 def power_plan(devices, switches, target, limit):
-  """대상을 켠 합계와, 한 대를 꺼서 정격 이내로 만들 수 있는 후보를 구합니다."""
   active = [d for d in devices if switches.get(d["socket"], False)]
   projected = sum(d["watt"] for d in active) + target["watt"]
   candidates = [d for d in active if projected - d["watt"] <= limit]
@@ -141,6 +137,15 @@ def apply_plan(target_id, off_id, limit):
   state[f"rocker_{target['socket']}"] = True
   state.preview_id = None
   return True
+
+
+def two_digits(value):
+  return f"{value:02d}"
+
+
+def calculate_energy_kwh(watt, minutes_per_day, days):
+  """입력한 소비전력으로 매일 지정한 시간만큼 사용할 때의 기간 전력량(kWh)을 계산합니다."""
+  return (watt / 1000.0) * (minutes_per_day / 60.0) * days
 
 
 STRIP_STYLE = """
@@ -278,7 +283,6 @@ def draw_strip(count, rated_power):
               unsafe_allow_html=True,
           )
 
-          # 빈 구에서도 같은 위치를 유지해 그림과 버튼의 렌더링 순서가 바뀌지 않습니다.
           column.button(
               f"{n}번 구 기기 삭제",
               key=f"unplug_socket_{n}",
@@ -604,7 +608,7 @@ if not st.session_state.devices:
   st.info("아직 연결된 제품이 없습니다.")
 else:
   for device in st.session_state.devices:
-    with st.container(border=True):
+    with st.container(border=True, key=f"managed_device_{device['id']}"):
       st.write(
           f"**{device['socket']}번 구 · {device['name']}** "
           f"({device['watt']:,}W)"
@@ -616,18 +620,44 @@ else:
           key=f"always_on_{device['id']}",
       )
 
-      device["monthly_kwh"] = st.number_input(
-          "월간 소비전력량 (kWh)",
-          min_value=0.0,
-          value=float(device.get("monthly_kwh", 0.0)),
-          step=0.1,
-          key=f"monthly_{device['id']}",
-      )
+      if device["always_on"]:
+        device["monthly_kwh"] = st.number_input(
+            "월간 소비전력량 (kWh)",
+            min_value=0.0,
+            value=float(device.get("monthly_kwh", 0.0)),
+            step=0.1,
+            key=f"monthly_{device['id']}",
+        )
 
-      st.caption(
-          "평균값이 기본으로 입력되어 있으며, "
-          "실제 제품의 소비전력량을 알고 있다면 수정하세요."
-      )
+        st.caption(
+            "평균값이 기본으로 입력되어 있으며, "
+            "실제 제품의 소비전력량을 알고 있다면 수정하세요."
+        )
+      else:
+        saved_hours, saved_minutes = divmod(
+            device.get("minutes_per_day", 0), 60
+        )
+        st.caption("하루 평균 사용 시간")
+        hour_col, minute_col = st.columns(2)
+        hours = hour_col.selectbox(
+            "시",
+            range(25),
+            index=saved_hours,
+            format_func=two_digits,
+            key=f"hours_{device['id']}",
+        )
+        minute_key = f"minutes_{device['id']}"
+        if hours == 24:
+          st.session_state[minute_key] = 0
+        minutes = minute_col.selectbox(
+            "분",
+            range(60),
+            index=0 if hours == 24 else saved_minutes,
+            format_func=two_digits,
+            key=minute_key,
+            disabled=hours == 24,
+        )
+        device["minutes_per_day"] = hours * 60 + minutes
 
       st.button(
           "제품 삭제",
@@ -639,7 +669,7 @@ else:
 st.divider()
 st.subheader("5. 전력 소비량 및 예상 전기요금 분석")
 st.write(
-    "연결된 가전제품의 월간 소비전력량을 기준으로 "
+    "기기별로 입력한 월간 전력량 또는 하루 사용 시간을 기준으로 "
     "월간 전력 소비량과 예상 전기요금을 분석합니다."
 )
 
@@ -659,17 +689,27 @@ st.caption(
 if not st.session_state.devices:
   st.info("제품을 추가하면 분석 결과를 확인할 수 있습니다.")
 else:
+  total_daily_kwh = 0.0
   total_monthly_kwh = 0.0
   rows = []
 
   for device in st.session_state.devices:
-    monthly_kwh = float(device.get("monthly_kwh", 0.0))
+    if device.get("always_on", True):
+      monthly_kwh = float(device.get("monthly_kwh", 0.0))
+      usage_time = "월간 평균값 기준"
+    else:
+      minutes = int(device.get("minutes_per_day", 0))
+      monthly_kwh = calculate_energy_kwh(device["watt"], minutes, 30)
+      usage_time = f"하루 {minutes // 60:02d}시간 {minutes % 60:02d}분"
+
+    daily_kwh = monthly_kwh / 30.0
+    total_daily_kwh += daily_kwh
     total_monthly_kwh += monthly_kwh
 
     rows.append({
         "기기": f"{device['socket']}번 구 · {device['name']}",
         "소비전력 (W)": f"{int(device['watt']):,}",
-        "사용 방식": "월간 평균값 기준",
+        "사용 방식": usage_time,
         "월간 소비전력량 (kWh)": round(monthly_kwh, 3),
         "월간 예상 요금 (원)": round(monthly_kwh * unit_price),
     })
@@ -703,7 +743,18 @@ else:
     )
 
   st.markdown("#### 가전제품별 월간 사용량 및 요금")
-  st.dataframe(rows, use_container_width=True)
+  st.dataframe(
+      rows,
+      use_container_width=True,
+      hide_index=True,
+      column_config={
+          "기기": st.column_config.TextColumn(width="medium"),
+          "소비전력 (W)": st.column_config.TextColumn(width="small"),
+          "사용 방식": st.column_config.TextColumn(width="medium"),
+          "월간 소비전력량 (kWh)": st.column_config.NumberColumn(width="small"),
+          "월간 예상 요금 (원)": st.column_config.NumberColumn(width="small"),
+      },
+  )
 
   st.divider()
   st.markdown("### ② 월별 예상 전기요금 비교")
