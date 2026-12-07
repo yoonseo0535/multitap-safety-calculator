@@ -31,11 +31,13 @@ APPLIANCES = {
     "공기청정기": {"watt": 50, "monthly_kwh": 15},
 }
 
+# Gemini API 연결
 try:
   API_KEY = st.secrets["GEMINI_API_KEY"]
 except Exception:
   API_KEY = os.getenv("GEMINI_API_KEY")
 
+# 세션 상태 초기화
 if "devices" not in st.session_state:
   st.session_state.devices = []
 
@@ -48,6 +50,7 @@ if "ai_result" not in st.session_state:
 if "preview_id" not in st.session_state:
   st.session_state.preview_id = None
 
+# 콘센트 번호는 기기 ID와 별도로 저장해 삭제 후에도 다른 플러그가 이동하지 않습니다.
 if "switches" not in st.session_state:
   st.session_state.switches = {n: False for n in range(1, 9)}
 
@@ -101,6 +104,7 @@ def remove_device(device):
 
 
 def power_plan(devices, switches, target, limit):
+  """대상을 켠 합계와, 한 대를 꺼서 정격 이내로 만들 수 있는 후보를 구합니다."""
   active = [d for d in devices if switches.get(d["socket"], False)]
   projected = sum(d["watt"] for d in active) + target["watt"]
   candidates = [d for d in active if projected - d["watt"] <= limit]
@@ -274,6 +278,7 @@ def draw_strip(count, rated_power):
               unsafe_allow_html=True,
           )
 
+          # 빈 구에서도 같은 위치를 유지해 그림과 버튼의 렌더링 순서가 바뀌지 않습니다.
           column.button(
               f"{n}번 구 기기 삭제",
               key=f"unplug_socket_{n}",
